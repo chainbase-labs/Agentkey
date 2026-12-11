@@ -1,0 +1,51 @@
+name: Slack PR notify
+
+# One Slack message per pull request, edited in place: posted when the PR is
+# opened (or leaves draft), refreshed on new commits / title edits, and marked
+# merged or closed. Tags that ship it are added by slack-tag.yml.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize, edited, closed]
+
+permissions:
+  contents: read
+  # The Slack message location is kept in a marker comment on the PR.
+  issues: write
+  pull-requests: write
+
+concurrency:
+  # Serialised per PR so a fast opened + synchronize cannot post twice; each
+  # run renders the PR's live state, so the newest run is always right.
+  group: slack-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    # Fork PRs get no secrets; release-please branches are skipped by the script.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    # A notification must never block a merge.
+    continue-on-error: true
+    timeout-minutes: 5
+    steps:
+      - name: Check out trusted tooling from the base branch
+        # The script runs with the Slack bot token; never take it from the PR.
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: scripts/slack_notify.py
+          sparse-checkout-cone-mode: false
+
+      - name: Post or refresh the Slack message
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL: ${{ vars.SLACK_CHANNEL || secrets.SLACK_CHANNEL }}
+          SLACK_TITLE_TAGS: ${{ vars.SLACK_TITLE_TAGS || '[agentkey][skill]' }}
+        run: |
+          if [ ! -f scripts/slack_notify.py ]; then
+            echo "::notice::scripts/slack_notify.py is not on the base branch yet"
+            exit 0
+          fi
+          python3 scripts/slack_notify.py pr --number "$PR_NUMBER"
